@@ -142,6 +142,9 @@ def _company_domain():
         # Si pide una empresa a la que NO tiene acceso, se restringe a las permitidas
         if allowed and c not in allowed:
             return [("company_id", "in", allowed)]
+        if c == CM_ALFA_ID:
+            # CM ALFA (todos los centros) incluye lo que quedó en GSU / Pools antes de migrar
+            return [("company_id", "in", [x for x in [CM_ALFA_ID] + list(MIGRADA_A_CENTRO) if not allowed or x in allowed])]
         return [("company_id", "=", c)]
     # "all" o sin filtro -> solo las empresas permitidas
     if allowed:
