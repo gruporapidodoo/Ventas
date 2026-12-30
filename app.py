@@ -179,7 +179,15 @@ def _month_domain(year=None, month=None):
     return [("date_order", ">=", f"{y}-{m:02d}-01 05:00:00"), ("date_order", "<", f"{end} 05:00:00")]
 
 
-BASE_DOMAIN = [("state", "=", "sale")]
+BASE_DOMAIN = [("state", "=", "sale"),
+               # 29-12-2026: las suscripciones RECREADAS al migrar GSU/Pools a CM ALFA no son ventas nuevas
+               ("note", "not ilike", "Migrada a CM ALFA desde")]
+
+# CM ALFA (18) se muestra por CENTRO DE COSTO (proyecto de la orden). Las empresas migradas heredan su meta.
+CM_ALFA_ID = 18
+CENTROS = {74: "A/A Comercial Ligero", 73: "A/A Corporativo", 75: "Cocinas", 72: "Control de Plagas", 94: "Pest Patrol",
+           76: "Piscinas", 77: "Climatización y Desarrollo", 79: "Proyectos y Diseños", 78: "Retail"}
+META_CENTRO = {74: METAS.get(5, 0), 76: METAS.get(8, 0)}   # Ligero = meta de GSU, Piscinas = meta de Rapid Pools
 
 
 # ── Pages ────────────────────────────────────────────────────────────────────
@@ -376,14 +384,50 @@ def api_ventas_por_empresa():
             groupby=["company_id"],
             orderby="amount_untaxed desc",
         )
-        return jsonify([{
-            "empresa": d["company_id"][1] if d.get("company_id") else "?",
-            "empresa_id": d["company_id"][0] if d.get("company_id") else 0,
-            "monto": d.get("amount_untaxed", 0),
-            "ordenes": d.get("__count", 0),
-            "meta": METAS.get(d["company_id"][0] if d.get("company_id") else 0, 0),
-            "porcentaje": round((d.get("amount_untaxed", 0) / METAS.get(d["company_id"][0], 1) * 100) if METAS.get(d.get("company_id", [0])[0] if d.get("company_id") else 0) else 0, 1),
-        } for d in data])
+        filas = []
+        for d in data:
+            cid = d["company_id"][0] if d.get("company_id") else 0
+            if cid == CM_ALFA_ID:
+                # CM ALFA: una fila por centro de costo (proyecto de la orden)
+                por_proy = odoo.read_group("sale.order", domain=dom + [("company_id", "=", CM_ALFA_ID)],
+                                           fields=["project_id", "amount_untaxed:sum", "__count"], groupby=["project_id"])
+                pids = [g["project_id"][0] for g in por_proy if g.get("project_id")]
+                cc_de = {p["id"]: (p["account_id"][0] if p.get("account_id") else 0)
+                         for p in (odoo.search_read("project.project", [("id", "in", pids)], ["account_id"]) if pids else [])}
+                acum = {}
+                for g in por_proy:
+                    cc = cc_de.get(g["project_id"][0], 0) if g.get("project_id") else 0
+                    a = acum.setdefault(cc, [0.0, 0])
+                    a[0] += g.get("amount_untaxed", 0) or 0
+                    a[1] += g.get("__count", 0) or 0
+                for cc, (monto, n) in acum.items():
+                    meta = META_CENTRO.get(cc, 0)
+                    filas.append({"empresa": "CM ALFA · %s" % CENTROS.get(cc, "Sin centro de costo"), "empresa_id": CM_ALFA_ID,
+                                  "monto": monto, "ordenes": n, "meta": meta,
+                                  "porcentaje": round(monto / meta * 100, 1) if meta else 0})
+                continue
+            meta = METAS.get(cid, 0)
+            filas.append({"empresa": d["company_id"][1] if d.get("company_id") else "?", "empresa_id": cid,
+                          "monto": d.get("amount_untaxed", 0), "ordenes": d.get("__count", 0), "meta": meta,
+                          "porcentaje": round((d.get("amount_untaxed", 0) / meta * 100) if meta else 0, 1)})
+        # Las empresas migradas suman a su centro en CM ALFA (con la meta); su fila queda de referencia, sin meta.
+        for vieja, cc in ((5, 74), (8, 76)):
+            fv = next((f for f in filas if f["empresa_id"] == vieja), None)
+            if not fv:
+                continue
+            nombre_cc = "CM ALFA · %s" % CENTROS[cc]
+            fc = next((f for f in filas if f["empresa"] == nombre_cc), None)
+            if not fc:
+                fc = {"empresa": nombre_cc, "empresa_id": CM_ALFA_ID, "monto": 0, "ordenes": 0, "meta": META_CENTRO.get(cc, 0), "porcentaje": 0}
+                filas.append(fc)
+            fc["monto"] = (fc["monto"] or 0) + (fv["monto"] or 0)
+            fc["ordenes"] = (fc["ordenes"] or 0) + (fv["ordenes"] or 0)
+            fc["porcentaje"] = round(fc["monto"] / fc["meta"] * 100, 1) if fc["meta"] else 0
+            fc["empresa"] = nombre_cc + " (incl. %s)" % ("GSU" if vieja == 5 else "Rapid Pools")
+            fv["empresa"] = fv["empresa"] + " (incluida en %s)" % nombre_cc
+            fv["meta"] = 0
+            fv["porcentaje"] = 0
+        return jsonify(sorted(filas, key=lambda x: -(x["monto"] or 0)))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
