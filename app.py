@@ -129,6 +129,14 @@ def _company_domain():
     """Dominio de empresa SIEMPRE limitado a las empresas permitidas del usuario."""
     allowed = _allowed_ids()
     cid = request.args.get("company_id")
+    if cid and str(cid).startswith("cm"):
+        # 30-12-2026: CM ALFA por centro de costo; Ligero/Piscinas incluyen lo que quedó en GSU/Pools
+        cc = int(str(cid)[2:])
+        dom_cm = ["&", ("company_id", "=", CM_ALFA_ID), ("project_id.account_id", "=", cc)]
+        vieja = {v: k for k, v in MIGRADA_A_CENTRO.items()}.get(cc)
+        if vieja and (not allowed or vieja in allowed):
+            return ["|", ("company_id", "=", vieja)] + dom_cm
+        return dom_cm
     if cid and cid != "all":
         c = int(cid)
         # Si pide una empresa a la que NO tiene acceso, se restringe a las permitidas
@@ -188,6 +196,27 @@ CM_ALFA_ID = 18
 CENTROS = {74: "A/A Comercial Ligero", 73: "A/A Corporativo", 75: "Cocinas", 72: "Control de Plagas", 94: "Pest Patrol",
            76: "Piscinas", 77: "Climatización y Desarrollo", 79: "Proyectos y Diseños", 78: "Retail"}
 META_CENTRO = {74: METAS.get(5, 0), 76: METAS.get(8, 0)}   # Ligero = meta de GSU, Piscinas = meta de Rapid Pools
+MIGRADA_A_CENTRO = {5: 74, 8: 76}   # GSU -> Ligero, Rapid Pools -> Piscinas
+
+
+def _cc_proyectos(orders):
+    """{project_id: centro de costo} de las órdenes de CM ALFA (para etiquetar 'CM ALFA · centro')."""
+    pids = list({o["project_id"][0] for o in orders if o.get("project_id")
+                 and o.get("company_id") and o["company_id"][0] == CM_ALFA_ID})
+    if not pids:
+        return {}
+    return {p["id"]: (p["account_id"][0] if p.get("account_id") else 0)
+            for p in odoo.search_read("project.project", [("id", "in", pids)], ["account_id"])}
+
+
+def _emp(o, ccmap):
+    """Nombre de empresa para mostrar; las de CM ALFA salen con su centro de costo."""
+    if not o.get("company_id"):
+        return ""
+    if o["company_id"][0] == CM_ALFA_ID:
+        cc = ccmap.get(o["project_id"][0], 0) if o.get("project_id") else 0
+        return "CM ALFA · %s" % CENTROS.get(cc, "Sin centro de costo")
+    return o["company_id"][1]
 
 
 # ── Pages ────────────────────────────────────────────────────────────────────
@@ -209,11 +238,17 @@ def api_empresas():
         companies = odoo.search_read(
             "res.company", domain, ["name", "currency_id"], order="name asc",
         )
-        return jsonify([{
-            "id": c["id"],
-            "nombre": c["name"],
-            "meta": METAS.get(c["id"], 0),
-        } for c in companies])
+        out = []
+        for c in companies:
+            if c["id"] == CM_ALFA_ID:
+                out.append({"id": c["id"], "nombre": c["name"] + " (todos los centros)", "meta": sum(META_CENTRO.values())})
+                for cc, nom in sorted(CENTROS.items(), key=lambda x: x[1]):
+                    out.append({"id": "cm%d" % cc, "nombre": "CM ALFA · %s" % nom, "meta": META_CENTRO.get(cc, 0)})
+            elif c["id"] in MIGRADA_A_CENTRO:
+                out.append({"id": c["id"], "nombre": "%s (ya en CM ALFA · %s)" % (c["name"], CENTROS[MIGRADA_A_CENTRO[c["id"]]]), "meta": 0})
+            else:
+                out.append({"id": c["id"], "nombre": c["name"], "meta": METAS.get(c["id"], 0)})
+        return jsonify(out)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -267,7 +302,13 @@ def api_ventas_resumen():
 
         cid = request.args.get("company_id")
         allowed = _allowed_ids()
-        if cid and cid != "all" and (not allowed or int(cid) in allowed):
+        if cid and str(cid).startswith("cm"):
+            meta = META_CENTRO.get(int(str(cid)[2:]), 0)
+        elif cid and cid != "all" and int(cid) == CM_ALFA_ID:
+            meta = sum(META_CENTRO.values())
+        elif cid and cid != "all" and int(cid) in MIGRADA_A_CENTRO:
+            meta = 0   # su meta ahora la lleva su centro de costo en CM ALFA
+        elif cid and cid != "all" and (not allowed or int(cid) in allowed):
             meta = METAS.get(int(cid), 0)
         elif allowed:
             # Suma solo de las metas de las empresas permitidas
@@ -445,16 +486,17 @@ def api_ventas_detalle():
         orders = odoo.search_read(
             "sale.order",
             domain=BASE_DOMAIN + _month_domain(year, month) + cd,
-            fields=["name", "partner_id", "date_order", "amount_untaxed", "user_id", "company_id"],
+            fields=["name", "partner_id", "date_order", "amount_untaxed", "user_id", "company_id", "project_id"],
             limit=100, order="date_order desc",
         )
+        ccmap = _cc_proyectos(orders)
         return jsonify([{
             "numero": o["name"],
             "cliente": o["partner_id"][1] if o.get("partner_id") else "",
             "fecha": _fecha_pa(o.get("date_order")),
             "monto": o["amount_untaxed"],
             "vendedor": o["user_id"][1] if o.get("user_id") else "",
-            "empresa": o["company_id"][1] if o.get("company_id") else "",
+            "empresa": _emp(o, ccmap),
         } for o in orders])
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -574,9 +616,10 @@ def api_vendedor_cotizaciones():
 
         orders = odoo.search_read(
             "sale.order", domain,
-            ["name", "partner_id", "date_order", "amount_untaxed", "state", "user_id", "company_id"],
+            ["name", "partner_id", "date_order", "amount_untaxed", "state", "user_id", "company_id", "project_id"],
             limit=200, order="date_order desc",
         )
+        ccmap = _cc_proyectos(orders)
 
         # Get lines for all orders
         order_ids = [o["id"] for o in orders]
@@ -614,7 +657,7 @@ def api_vendedor_cotizaciones():
                 "estado": estados.get(o["state"], o["state"]),
                 "estado_key": o["state"],
                 "vendedor": o["user_id"][1] if o.get("user_id") else "",
-                "empresa": o["company_id"][1] if o.get("company_id") else "",
+                "empresa": _emp(o, ccmap),
                 "productos": lines_by_order.get(o["id"], []),
             })
 
@@ -669,7 +712,7 @@ def api_ventas_facturacion():
             r = odoo.search_read(
                 "sale.order", domain,
                 ["name", "partner_id", "user_id", "company_id", "date_order",
-                 "amount_untaxed", "invoice_status", "order_line"],
+                 "amount_untaxed", "invoice_status", "order_line", "project_id"],
                 limit=500, offset=off, order="id",
             )
             orders += r
@@ -701,6 +744,7 @@ def api_ventas_facturacion():
         ESTADOS = {"invoiced": "Facturada", "to invoice": "Por facturar",
                    "no": "Nada que facturar", "upselling": "Venta adicional"}
 
+        ccmap = _cc_proyectos(orders)
         detalle, por_emp, por_vend = [], {}, {}
         tot_v = tot_f = 0.0
         for o in orders:
@@ -709,7 +753,7 @@ def api_ventas_facturacion():
             pend = round(v - fa, 2)
             tot_v += v
             tot_f += fa
-            emp = o["company_id"][1] if o.get("company_id") else "Sin empresa"
+            emp = _emp(o, ccmap) or "Sin empresa"
             vend = o["user_id"][1] if o.get("user_id") else "Sin asignar"
             for grupo, clave in ((por_emp, emp), (por_vend, vend)):
                 g = grupo.setdefault(clave, {"nombre": clave, "vendido": 0.0,
