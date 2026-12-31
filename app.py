@@ -129,8 +129,9 @@ def _company_domain():
     """Dominio de empresa SIEMPRE limitado a las empresas permitidas del usuario."""
     allowed = _allowed_ids()
     cid = request.args.get("company_id")
+    if cid and cid != "all" and str(cid).isdigit() and int(cid) in MIGRADA_A_CENTRO:
+        cid = "cm%d" % MIGRADA_A_CENTRO[int(cid)]   # 30-12: elegir GSU / Rapid Pools = su centro en CM ALFA (incluye lo viejo)
     if cid and str(cid).startswith("cm"):
-        # 30-12-2026: CM ALFA por centro de costo; Ligero/Piscinas incluyen lo que quedó en GSU/Pools
         cc = int(str(cid)[2:])
         dom_cm = ["&", ("company_id", "=", CM_ALFA_ID), ("project_id.account_id", "=", cc)]
         vieja = {v: k for k, v in MIGRADA_A_CENTRO.items()}.get(cc)
@@ -248,7 +249,7 @@ def api_empresas():
                 for cc, nom in sorted(CENTROS.items(), key=lambda x: x[1]):
                     out.append({"id": "cm%d" % cc, "nombre": "CM ALFA · %s" % nom, "meta": META_CENTRO.get(cc, 0)})
             elif c["id"] in MIGRADA_A_CENTRO:
-                out.append({"id": c["id"], "nombre": "%s (ya en CM ALFA · %s)" % (c["name"], CENTROS[MIGRADA_A_CENTRO[c["id"]]]), "meta": 0})
+                out.append({"id": c["id"], "nombre": "%s → CM ALFA · %s" % (c["name"], CENTROS[MIGRADA_A_CENTRO[c["id"]]]), "meta": META_CENTRO.get(MIGRADA_A_CENTRO[c["id"]], 0)})
             else:
                 out.append({"id": c["id"], "nombre": c["name"], "meta": METAS.get(c["id"], 0)})
         return jsonify(out)
@@ -310,7 +311,7 @@ def api_ventas_resumen():
         elif cid and cid != "all" and int(cid) == CM_ALFA_ID:
             meta = sum(META_CENTRO.values())
         elif cid and cid != "all" and int(cid) in MIGRADA_A_CENTRO:
-            meta = 0   # su meta ahora la lleva su centro de costo en CM ALFA
+            meta = META_CENTRO.get(MIGRADA_A_CENTRO[int(cid)], 0)   # igual que su centro en CM ALFA
         elif cid and cid != "all" and (not allowed or int(cid) in allowed):
             meta = METAS.get(int(cid), 0)
         elif allowed:
@@ -348,7 +349,7 @@ def api_ventas_dia():
             "vendedor": d["user_id"][1] if d.get("user_id") else "Sin asignar",
             "vendedor_id": d["user_id"][0] if d.get("user_id") else 0,
             "monto": d.get("amount_untaxed", 0),
-            "ordenes": d.get("__count", 0),
+            "ordenes": (d.get("__count") or d.get("user_id_count") or d.get("company_id_count") or 0),
         } for d in data])
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -375,7 +376,7 @@ def api_ventas_mes():
             "vendedor": d["user_id"][1] if d.get("user_id") else "Sin asignar",
             "vendedor_id": d["user_id"][0] if d.get("user_id") else 0,
             "monto": d.get("amount_untaxed", 0),
-            "ordenes": d.get("__count", 0),
+            "ordenes": (d.get("__count") or d.get("user_id_count") or d.get("company_id_count") or 0),
         } for d in data])
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -443,7 +444,7 @@ def api_ventas_por_empresa():
                     cc = cc_de.get(g["project_id"][0], 0) if g.get("project_id") else 0
                     a = acum.setdefault(cc, [0.0, 0])
                     a[0] += g.get("amount_untaxed", 0) or 0
-                    a[1] += g.get("__count", 0) or 0
+                    a[1] += g.get("__count") or g.get("project_id_count") or 0
                 for cc, (monto, n) in acum.items():
                     meta = META_CENTRO.get(cc, 0)
                     filas.append({"empresa": "CM ALFA · %s" % CENTROS.get(cc, "Sin centro de costo"), "empresa_id": CM_ALFA_ID,
@@ -452,7 +453,7 @@ def api_ventas_por_empresa():
                 continue
             meta = METAS.get(cid, 0)
             filas.append({"empresa": d["company_id"][1] if d.get("company_id") else "?", "empresa_id": cid,
-                          "monto": d.get("amount_untaxed", 0), "ordenes": d.get("__count", 0), "meta": meta,
+                          "monto": d.get("amount_untaxed", 0), "ordenes": (d.get("__count") or d.get("user_id_count") or d.get("company_id_count") or 0), "meta": meta,
                           "porcentaje": round((d.get("amount_untaxed", 0) / meta * 100) if meta else 0, 1)})
         # Las empresas migradas suman a su centro en CM ALFA (con la meta); su fila queda de referencia, sin meta.
         for vieja, cc in ((5, 74), (8, 76)):
