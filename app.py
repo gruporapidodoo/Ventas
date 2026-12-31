@@ -198,8 +198,8 @@ BASE_DOMAIN = [("state", "=", "sale"),
 CM_ALFA_ID = 18
 CENTROS = {74: "A/A Comercial Ligero", 73: "A/A Corporativo", 75: "Cocinas", 72: "Control de Plagas", 94: "Pest Patrol",
            76: "Piscinas", 77: "Climatización y Desarrollo", 79: "Proyectos y Diseños", 78: "Retail"}
-META_CENTRO = {74: METAS.get(5, 0), 76: METAS.get(8, 0)}   # Ligero = meta de GSU, Piscinas = meta de Rapid Pools
-MIGRADA_A_CENTRO = {5: 74, 8: 76}   # GSU -> Ligero, Rapid Pools -> Piscinas
+META_CENTRO = {74: METAS.get(5, 0), 76: METAS.get(8, 0), 75: METAS.get(3, 0)}   # Ligero = meta de GSU, Piscinas = meta de Rapid Pools
+MIGRADA_A_CENTRO = {5: 74, 8: 76, 3: 75}   # GSU -> Ligero, Rapid Pools -> Piscinas
 
 
 def _cc_proyectos(orders):
@@ -455,7 +455,7 @@ def api_ventas_por_empresa():
                           "monto": d.get("amount_untaxed", 0), "ordenes": d.get("__count", 0), "meta": meta,
                           "porcentaje": round((d.get("amount_untaxed", 0) / meta * 100) if meta else 0, 1)})
         # Las empresas migradas suman a su centro en CM ALFA (con la meta); su fila queda de referencia, sin meta.
-        for vieja, cc in ((5, 74), (8, 76)):
+        for vieja, cc in ((5, 74), (8, 76), (3, 75)):
             fv = next((f for f in filas if f["empresa_id"] == vieja), None)
             if not fv:
                 continue
@@ -467,7 +467,7 @@ def api_ventas_por_empresa():
             fc["monto"] = (fc["monto"] or 0) + (fv["monto"] or 0)
             fc["ordenes"] = (fc["ordenes"] or 0) + (fv["ordenes"] or 0)
             fc["porcentaje"] = round(fc["monto"] / fc["meta"] * 100, 1) if fc["meta"] else 0
-            fc["empresa"] = nombre_cc + " (incl. %s)" % ("GSU" if vieja == 5 else "Rapid Pools")
+            fc["empresa"] = nombre_cc + " (incl. %s)" % {5: "GSU", 8: "Rapid Pools", 3: "KTS"}[vieja]
             fv["empresa"] = fv["empresa"] + " (incluida en %s)" % nombre_cc
             fv["meta"] = 0
             fv["porcentaje"] = 0
