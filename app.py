@@ -199,7 +199,7 @@ CM_ALFA_ID = 18
 CENTROS = {74: "A/A Comercial Ligero", 73: "A/A Corporativo", 75: "Cocinas", 72: "Control de Plagas", 94: "Pest Patrol",
            76: "Piscinas", 77: "Climatización y Desarrollo", 79: "Proyectos y Diseños", 78: "Retail"}
 META_CENTRO = {74: METAS.get(5, 0), 76: METAS.get(8, 0), 75: METAS.get(3, 0), 72: METAS.get(2, 0) + METAS.get(9, 0)}   # Ligero = meta de GSU, Piscinas = meta de Rapid Pools
-MIGRADA_A_CENTRO = {5: 74, 8: 76, 3: 75, 2: 72, 9: 72}   # GSU -> Ligero, Rapid Pools -> Piscinas
+MIGRADA_A_CENTRO = {5: 74, 8: 76, 3: 75, 2: 72, 9: 72, 7: 73, 6: 73}   # GSU -> Ligero, Rapid Pools -> Piscinas
 
 
 def _cc_proyectos(orders):
